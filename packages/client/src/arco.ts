@@ -35,12 +35,22 @@ export interface ColdStartDeferred {
   log_group: string;
   since_ms: number;
   stream_prefixes: string[];
+  /** CloudWatch Logs filter pattern for the cold start (Arco 0.36: text REPORT lines in event web mode); Cloud accepts up to 512 characters. */
+  filter_pattern?: string;
 }
 
 function isColdStartDeferred(v: unknown): v is ColdStartDeferred {
   if (typeof v !== 'object' || v === null || Array.isArray(v)) return false;
   const { log_group: g, since_ms: s, stream_prefixes: p } = v as Record<string, unknown>;
   return typeof g === 'string' && g !== '' && typeof s === 'number' && Number.isInteger(s) && s >= 0 && Array.isArray(p) && p.every((x) => typeof x === 'string');
+}
+
+/** The fields Cloud reads; a filter_pattern that is not a 1-512 character string is dropped (Cloud then picks the pattern by log group). */
+function coldStartDeferredPayload(d: ColdStartDeferred): ColdStartDeferred {
+  const out: ColdStartDeferred = { log_group: d.log_group, since_ms: d.since_ms, stream_prefixes: d.stream_prefixes };
+  const f: unknown = d.filter_pattern;
+  if (typeof f === 'string' && f !== '' && f.length <= 512) out.filter_pattern = f;
+  return out;
 }
 
 /** What a remove leaves behind: a kept resource, or the execution role kept on purpose for Lambda VPC interfaces. */
@@ -149,7 +159,7 @@ export function toFinishPayload(
     if (url === null || typeof url === 'string') payload.url = url;
     if (domains === null || (Array.isArray(domains) && domains.every((d) => typeof d === 'string'))) payload.domains = domains as string[] | null;
     if (result.cold_start_deferred === null || isColdStartDeferred(result.cold_start_deferred)) {
-      payload.cold_start_deferred = result.cold_start_deferred === null ? null : { log_group: result.cold_start_deferred.log_group, since_ms: result.cold_start_deferred.since_ms, stream_prefixes: result.cold_start_deferred.stream_prefixes };
+      payload.cold_start_deferred = result.cold_start_deferred === null ? null : coldStartDeferredPayload(result.cold_start_deferred);
     }
     if (coldStartMs === null || (typeof coldStartMs === 'number' && Number.isFinite(coldStartMs))) payload.cold_start_ms = coldStartMs;
   }

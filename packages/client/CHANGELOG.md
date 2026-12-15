@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The finish payload forwards `cold_start_deferred.filter_pattern` (multiapi/arco 0.36.0: the text `REPORT ... Init Duration` pattern of event web mode) when it is a 1-512 character string; otherwise it is dropped and Arco Cloud picks the pattern from the log group, as before.
+
 ## 0.2.0
 
 Arco Cloud customer (tenant) domains, for multiapi/arco 0.25.0 or later.
