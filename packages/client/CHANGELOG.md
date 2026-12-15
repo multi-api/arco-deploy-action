@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.2
 
 - `mode: 'remove'` gets the external DNS access a deploy gets: the `dns` credentials as a 0600 profile file (`AWS_SHARED_CREDENTIALS_FILE`) with `--dns-profile=<profile>` after the other flags, and `CLOUDFLARE_API_TOKEN`. Before, `arco remove` fell back to the `dns()` profile of arco.php, which the runner does not have, and an environment with domains in another account failed with `aws.credentials_expired_generic`. A file that cannot be written finishes the run as `dns.credentials_file_failed` without running arco, as for a deploy. `tenants_restore` still takes none.
 
