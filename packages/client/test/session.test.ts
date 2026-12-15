@@ -353,6 +353,19 @@ describe('startRun + deployAndFinish', () => {
     expect(calls.at(-1)!.body).toHaveProperty('cold_start_deferred', null);
   });
 
+  it('finish forwards the filter_pattern of cold_start_deferred, and drops a malformed one', async () => {
+    const deferred = { log_group: '/aws/lambda/shop-production-web', since_ms: 1700000000000, stream_prefixes: ['2026/12/14/[1]'], filter_pattern: '"REPORT RequestId" "Init Duration"' };
+    await deployAndFinish(await session(), dep('deploy', { ...process.env, FAKE_ARCO_RESULT: JSON.stringify({ cold_start_deferred: deferred }) }));
+    expect(calls.at(-1)!.body.cold_start_deferred).toEqual(deferred);
+
+    for (const filter_pattern of [7, '', 'x'.repeat(513)]) {
+      calls.length = 0;
+      await deployAndFinish(await session(), dep('deploy', { ...process.env, FAKE_ARCO_RESULT: JSON.stringify({ cold_start_deferred: { ...deferred, filter_pattern } }) }));
+      const { filter_pattern: _dropped, ...rest } = deferred;
+      expect(calls.at(-1)!.body.cold_start_deferred).toEqual(rest);
+    }
+  });
+
   it('finish drops a malformed cold_start_deferred', async () => {
     const bad: unknown[] = [
       { log_group: '/g', since_ms: 'x', stream_prefixes: [] },
