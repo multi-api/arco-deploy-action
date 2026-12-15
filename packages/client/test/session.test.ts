@@ -448,6 +448,60 @@ describe('external DNS', () => {
     expect(existsSync(deployEnv.AWS_SHARED_CREDENTIALS_FILE)).toBe(false);
   });
 
+  it('gives the profile file, flag and token to the remove child too (after --force), and removes the file afterwards', async () => {
+    startExtra = { mode: 'remove', dns: DNS, cloudflareToken: CF, remove: { force: true } };
+    const dump = join(project, 'env.json');
+    const callsFile = join(project, 'calls.txt');
+    const s = await session();
+    const code = await deployAndFinish(s, dep('remove', { ...process.env, FAKE_ARCO_ENVDUMP: dump, FAKE_ARCO_CALLS: callsFile }));
+    expect(code).toBe(0);
+
+    const removeEnv = JSON.parse(readFileSync(`${dump}.remove`, 'utf8'));
+    expect(removeEnv.CLOUDFLARE_API_TOKEN).toBe(CF);
+    expect(removeEnv.AWS_SHARED_CREDENTIALS_FILE).toMatch(/credentials$/);
+    expect(argv(callsFile, 'remove')).toBe('remove --env=production --yes --json --no-wait-interfaces --force --dns-profile=arco-cloud-dns');
+    expect(existsSync(removeEnv.AWS_SHARED_CREDENTIALS_FILE)).toBe(false);
+    const version = JSON.parse(readFileSync(`${dump}.--version`, 'utf8'));
+    expect(version).not.toHaveProperty('AWS_SHARED_CREDENTIALS_FILE');
+    expect(argv(callsFile, '--version')).not.toContain('--dns-profile');
+  });
+
+  it('a remove without external DNS runs as before', async () => {
+    startExtra = { mode: 'remove' };
+    const dump = join(project, 'env.json');
+    const callsFile = join(project, 'calls.txt');
+    const s = await session();
+    await deployAndFinish(s, dep('remove', { ...process.env, FAKE_ARCO_ENVDUMP: dump, FAKE_ARCO_CALLS: callsFile }));
+
+    const removeEnv = JSON.parse(readFileSync(`${dump}.remove`, 'utf8'));
+    expect(removeEnv).not.toHaveProperty('CLOUDFLARE_API_TOKEN');
+    expect(removeEnv).not.toHaveProperty('AWS_SHARED_CREDENTIALS_FILE');
+    expect(argv(callsFile, 'remove')).toBe('remove --env=production --yes --json --no-wait-interfaces');
+  });
+
+  it('never gives the DNS profile to tenants:restore, which takes none', async () => {
+    startExtra = { mode: 'tenants_restore', dns: DNS, cloudflareToken: CF };
+    const dump = join(project, 'env.json');
+    const callsFile = join(project, 'calls.txt');
+    const s = await session();
+    await deployAndFinish(s, dep('tenants_restore', { ...process.env, FAKE_ARCO_ENVDUMP: dump, FAKE_ARCO_CALLS: callsFile }));
+
+    expect(argv(callsFile, 'tenants:restore')).not.toContain('--dns-profile');
+    const restoreEnv = JSON.parse(readFileSync(`${dump}.tenants:restore`, 'utf8'));
+    expect(restoreEnv).not.toHaveProperty('AWS_SHARED_CREDENTIALS_FILE');
+    expect(restoreEnv).not.toHaveProperty('CLOUDFLARE_API_TOKEN');
+  });
+
+  it('finishes a remove as dns.credentials_file_failed when the file cannot be written, without running arco', async () => {
+    startExtra = { mode: 'remove', dns: DNS, cloudflareToken: CF };
+    const callsFile = join(project, 'calls.txt');
+    const s = await session();
+    const code = await deployAndFinish(s, { ...dep('remove', { ...process.env, FAKE_ARCO_CALLS: callsFile }), dnsDir: join(project, 'does-not-exist') });
+    expect(code).toBe(1);
+    expect(existsSync(callsFile)).toBe(false);
+    expect(calls.at(-1)!.body).toMatchObject({ result: 'failed', error_code: 'dns.credentials_file_failed' });
+  });
+
   it('finishes the run as dns.credentials_file_failed when the file cannot be written, without running arco', async () => {
     const callsFile = join(project, 'calls.txt');
     const s = await session();
