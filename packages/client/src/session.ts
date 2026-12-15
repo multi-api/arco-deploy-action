@@ -340,6 +340,23 @@ export async function deployAndFinish(s: RunSession, o: DeployOptions): Promise<
   }
 }
 
+/**
+ * The external DNS child environment and arguments for a deploy or remove (withExternalDns). Null when the credentials
+ * file cannot be written: the run is already finished as `dns.credentials_file_failed`, and nothing ran.
+ */
+async function prepareExternalDns(s: RunSession, o: DeployOptions, env: NodeJS.ProcessEnv): Promise<Awaited<ReturnType<typeof withExternalDns>> | null> {
+  try {
+    return await withExternalDns(env, [], s, o.dnsDir, { uid: o.uid, gid: o.gid });
+  } catch (e) {
+    // Nothing ran yet: report the failure now rather than leave the run open until Cloud sweeps it.
+    const message = s.redact(`Could not write the DNS credentials file: ${e instanceof Error ? e.message : String(e)}`);
+    s.batcher.addLine(message);
+    await s.batcher.flush();
+    await finishWithRetry(s.api, buildFailure('dns.credentials_file_failed', message), s.sleep, s.warn);
+    return null;
+  }
+}
+
 async function runAndFinish(s: RunSession, o: DeployOptions, bin: string, childEnv: NodeJS.ProcessEnv, knownVersion: string | null): Promise<number> {
   // Only deploys get the boundary (not remove, inventory, info or --version), and only when Cloud sent a non-empty string.
   const boundary = s.started.permissionsBoundary;
@@ -363,7 +380,7 @@ async function runAndFinish(s: RunSession, o: DeployOptions, bin: string, childE
 
   if (o.mode === 'tenants_restore') {
     // One JSON document on stdout, not NDJSON events: shown in the run log as is (redacted), then parsed whole.
-    // Like a remove: the layer is in childEnv, no boundary, DNS profile, deferred cold start or inventory.
+    // The layer is in childEnv; no boundary, DNS profile (tenants:restore takes none), deferred cold start or inventory.
     const restore = await runArco(tenantsRestoreArgs(o.environment), {
       ...common,
       env: childEnv,
@@ -375,41 +392,41 @@ async function runAndFinish(s: RunSession, o: DeployOptions, bin: string, childE
     exitCode = restore.exitCode;
     restoreDoc = parseRestoreDocument(restore.stdout);
   } else if (o.mode === 'remove') {
-    // Same stream as deploy; the layer is already in childEnv, and there is no boundary, DNS profile or deferred cold start.
-    // `--force` only when this run's start answer says `remove.force === true`.
-    const remove = await runArco(removeArgs(o.environment, isForcedRemove(s.started)), {
-      ...common,
-      env: childEnv,
-      signal: s.signal,
-      killGraceMs: o.killGraceMs,
-      onStdoutLine: (line) => {
-        const event = parseEventLine(line);
-        if (event) {
-          s.batcher.addEvent(event);
-          if (isResult(event)) result = event;
-          const note = removeNoteOf(event);
-          if (note) notes.push(note);
-        } else {
-          s.batcher.addLine(line);
-        }
-      },
-      onStderrLine: (line) => s.batcher.addLine(line),
-    }, bin);
-    exitCode = remove.exitCode;
-  } else if (o.mode === 'deploy') {
-    // Only the deploy child gets the DNS profile file, --dns-profile and CLOUDFLARE_API_TOKEN; the file is removed
-    // however arco ends (success, non-zero exit, or stopped because Cloud revoked the run).
-    let dns: Awaited<ReturnType<typeof withExternalDns>>;
+    // Same stream as deploy; the layer is already in childEnv, and there is no boundary or deferred cold start.
+    // `--force` only when this run's start answer says `remove.force === true`. Like a deploy, it gets the DNS profile
+    // file, --dns-profile and CLOUDFLARE_API_TOKEN: `arco remove` deletes the domains' records and certificate
+    // validation records in the external zone, and without them Arco falls back to the dns() profile of arco.php,
+    // which the runner does not have.
+    const dns = await prepareExternalDns(s, o, childEnv);
+    if (dns === null) return 1;
     try {
-      dns = await withExternalDns(deployEnv, [], s, o.dnsDir, { uid: o.uid, gid: o.gid });
-    } catch (e) {
-      // Nothing ran yet: report the failure now rather than leave the run open until Cloud sweeps it.
-      const message = s.redact(`Could not write the DNS credentials file: ${e instanceof Error ? e.message : String(e)}`);
-      s.batcher.addLine(message);
-      await s.batcher.flush();
-      await finishWithRetry(s.api, buildFailure('dns.credentials_file_failed', message), s.sleep, s.warn);
-      return 1;
+      const remove = await runArco([...removeArgs(o.environment, isForcedRemove(s.started)), ...dns.args], {
+        ...common,
+        env: dns.env,
+        signal: s.signal,
+        killGraceMs: o.killGraceMs,
+        onStdoutLine: (line) => {
+          const event = parseEventLine(line);
+          if (event) {
+            s.batcher.addEvent(event);
+            if (isResult(event)) result = event;
+            const note = removeNoteOf(event);
+            if (note) notes.push(note);
+          } else {
+            s.batcher.addLine(line);
+          }
+        },
+        onStderrLine: (line) => s.batcher.addLine(line),
+      }, bin);
+      exitCode = remove.exitCode;
+    } finally {
+      await dns.cleanup();
     }
+  } else if (o.mode === 'deploy') {
+    // Only the deploy and remove children get the DNS profile file, --dns-profile and CLOUDFLARE_API_TOKEN; the file
+    // is removed however arco ends (success, non-zero exit, or stopped because Cloud revoked the run).
+    const dns = await prepareExternalDns(s, o, deployEnv);
+    if (dns === null) return 1;
     try {
       const deploy = await runArco(deployArgs(o.environment, dns.args), {
         ...common,
